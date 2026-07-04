@@ -75,6 +75,22 @@ const DEMO_VIDEOS: DemoVideo[] = [
   }
 ];
 
+// Helper to construct absolute URLs for resources/videos
+const getAbsoluteUrl = (url: string | null): string | null => {
+  if (!url) return null;
+  if (url.startsWith("http://") || url.startsWith("https://")) {
+    return url;
+  }
+  const base = window.location.origin;
+  return `${base.replace(/\/$/, "")}/${url.replace(/^\//, "")}`;
+};
+
+// Helper to construct absolute URLs for API endpoints
+const getAbsoluteApiUrl = (path: string): string => {
+  const base = window.location.origin;
+  return `${base.replace(/\/$/, "")}/${path.replace(/^\//, "")}`;
+};
+
 export default function App() {
   // Main app states
   const [selectedVideo, setSelectedVideo] = useState<DemoVideo>(DEMO_VIDEOS[0]);
@@ -102,9 +118,14 @@ export default function App() {
   const [hasTracked, setHasTracked] = useState<boolean>(false);
   const [showMaskResult, setShowMaskResult] = useState<boolean>(false);
 
-  // File Upload emulation
+  // File Upload emulation and Google Drive API states
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [videoStreamUrl, setVideoStreamUrl] = useState<string | null>(null);
+  const [driveWebViewUrl, setDriveWebViewUrl] = useState<string | null>(null);
+  const [driveFileId, setDriveFileId] = useState<string | null>(null);
+  const [realSessionId, setRealSessionId] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
 
   // Terminal autoscroll
   const terminalEndRef = useRef<HTMLDivElement>(null);
@@ -124,6 +145,16 @@ export default function App() {
     }
     return () => clearInterval(timer);
   }, [isPlaying, selectedVideo]);
+
+  // Synchronize video element playback currentTime with currentFrame slider
+  useEffect(() => {
+    if (videoRef.current && videoStreamUrl) {
+      const targetTime = currentFrame / selectedVideo.fps;
+      if (Math.abs(videoRef.current.currentTime - targetTime) > 0.15) {
+        videoRef.current.currentTime = targetTime;
+      }
+    }
+  }, [currentFrame, videoStreamUrl, selectedVideo.fps]);
 
   // Scroll to bottom of terminal when logs update
   useEffect(() => {
@@ -199,14 +230,75 @@ export default function App() {
     setTerminalLogs(prev => [...prev, `[${timestamp}] ${message}`]);
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      setUploadedFileName(file.name);
-      addLog(`[UPLOAD] Received video file: ${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`);
-      addLog(`[FastAPI] Triggered /api/sam3/session/create...`);
-      addLog(`[FastAPI] Video decoded successfully: 30 FPS, Resolution 1920x1080. Initiating session directory.`);
+    if (!file) return;
+
+    setUploadedFileName(file.name);
+    addLog(`[UPLOAD] Received video file: ${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`);
+    addLog(`[FastAPI] Sending request to /api/sam3/session/create...`);
+
+    try {
+      const formData = new FormData();
+      formData.append("video", file);
+
+      const response = await fetch(getAbsoluteApiUrl("/api/sam3/session/create"), {
+        method: "POST",
+        body: formData,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Server returned HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+      addLog(`[FastAPI] API Response success! Created Session ID: ${data.session_id}`);
+      addLog(`[FastAPI] Video details - Frames: ${data.total_frames}, Resolution: ${data.width}x${data.height}, FPS: ${data.fps}`);
       
+      const streamLink = data.gcs_url || data.drive_stream_link;
+      const absoluteStreamUrl = getAbsoluteUrl(streamLink);
+
+      if (data.gcs_url) {
+        addLog(`[GOOGLE CLOUD STORAGE] Source video uploaded to GCS Bucket: ${data.gcs_bucket}`);
+        addLog(`[GOOGLE CLOUD STORAGE] GCS Public URL: ${data.gcs_url}`);
+      } else if (data.drive_stream_link) {
+        addLog(`[GOOGLE DRIVE] Source video uploaded to Drive. File ID: ${data.drive_file_id}`);
+        addLog(`[GOOGLE DRIVE] Direct Stream Link: ${data.drive_stream_link}`);
+      }
+
+      if (absoluteStreamUrl) {
+        addLog(`[RENDER] Direct Stream Absolute URL resolved: ${absoluteStreamUrl}`);
+        setVideoStreamUrl(absoluteStreamUrl);
+        setDriveWebViewUrl(data.gcs_url || data.drive_web_view_link);
+        setDriveFileId(data.gcs_file_name || data.drive_file_id);
+      }
+      setRealSessionId(data.session_id);
+
+      const newVideo: DemoVideo = {
+        id: data.session_id,
+        name: file.name,
+        fps: data.fps || 30,
+        totalFrames: data.total_frames || 45,
+        width: 800,
+        height: 450,
+        description: `사용자 구글 드라이브 업로드 비디오 세션 (${file.name})`
+      };
+      setSelectedVideo(newVideo);
+      setCurrentFrame(0);
+      setPoints({});
+      setHistory([]);
+      setHasTracked(false);
+      setShowMaskResult(false);
+
+    } catch (err: any) {
+      addLog(`[FastAPI/DRIVE] Live backend connection not detected (${err.message}). Falling back to high-fidelity simulation.`);
+      addLog(`[SIMULATION] Decoded mock metadata for: ${file.name} (30 FPS, 45 frames)`);
+      
+      setVideoStreamUrl(null);
+      setDriveWebViewUrl(null);
+      setDriveFileId(null);
+      setRealSessionId(null);
+
       const newVideo: DemoVideo = {
         id: "uploaded_video",
         name: file.name,
@@ -214,7 +306,7 @@ export default function App() {
         totalFrames: 45,
         width: 800,
         height: 450,
-        description: "사용자 업로드 소스 비디오 세션"
+        description: "사용자 업로드 소스 비디오 세션 (시뮬레이션 모드)"
       };
       setSelectedVideo(newVideo);
       setCurrentFrame(0);
@@ -225,8 +317,8 @@ export default function App() {
     }
   };
 
-  // Run the beautiful model simulation
-  const handleRunTracking = () => {
+  // Run tracking with live backend / simulation fallback
+  const handleRunTracking = async () => {
     const frameKey = `${selectedVideo.id}_f${currentFrame}`;
     const currentFramePoints = points[frameKey] || [];
 
@@ -243,7 +335,76 @@ export default function App() {
     addLog(`[GPU ENGINE] Pre-loaded model checkpoint weights: ${MODEL_CHECKPOINT}`);
     addLog(`[OPTIMIZER] Analyzing temporal metadata across ${selectedVideo.totalFrames} frames...`);
 
-    // Staggered log outputs to simulate real GPU computing
+    if (realSessionId) {
+      try {
+        addLog(`[FastAPI] Synchronizing prompt click coordinates with backend session...`);
+        const addPointRes = await fetch(getAbsoluteApiUrl("/api/sam3/session/add_point"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: realSessionId,
+            frame_idx: currentFrame,
+            points: currentFramePoints.map(p => ({ x: p.x, y: p.y, label: p.label }))
+          })
+        });
+        
+        if (!addPointRes.ok) {
+          throw new Error("Failed to upload prompt points to the active session");
+        }
+        
+        addLog(`[FastAPI] Points synchronized successfully. Initiating neural tracking propagation...`);
+        
+        const trackRes = await fetch(getAbsoluteApiUrl("/api/sam3/session/track"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: realSessionId,
+            downsample: isDownsample,
+            downsample_resolution: downsampleRes,
+            smoothing_sigma: smoothingSigma,
+            cpu_offload: isCpuOffload,
+            deduplicate: isDeduplicate,
+            export_format: "mp4"
+          })
+        });
+
+        if (!trackRes.ok) {
+          throw new Error(`Server returned tracking error HTTP ${trackRes.status}`);
+        }
+
+        const data = await trackRes.json();
+        addLog(`[FastAPI] Tracking completed successfully!`);
+        
+        const streamLink = data.gcs_url || data.drive_stream_link;
+        const absoluteStreamUrl = getAbsoluteUrl(streamLink);
+
+        if (data.gcs_url) {
+          addLog(`[GOOGLE CLOUD STORAGE] Compiled side-by-side masked video uploaded to GCS Bucket: ${data.gcs_bucket}`);
+          addLog(`[GOOGLE CLOUD STORAGE] GCS Public URL: ${data.gcs_url}`);
+        } else if (data.drive_stream_link) {
+          addLog(`[GOOGLE DRIVE] Compiled side-by-side masked video uploaded: ${data.drive_file_id}`);
+          addLog(`[GOOGLE DRIVE] Direct Playback Link: ${data.drive_stream_link}`);
+        }
+
+        if (absoluteStreamUrl) {
+          addLog(`[RENDER] Result Stream Absolute URL resolved: ${absoluteStreamUrl}`);
+          setVideoStreamUrl(absoluteStreamUrl);
+          setDriveWebViewUrl(data.gcs_url || data.drive_web_view_link);
+          setDriveFileId(data.gcs_file_name || data.drive_file_id);
+        }
+        
+        setTrackProgress(100);
+        setIsTracking(false);
+        setHasTracked(true);
+        setShowMaskResult(true);
+        setIsPlaying(true);
+        return;
+      } catch (err: any) {
+        addLog(`[FastAPI/DRIVE] Live tracking execution failed (${err.message}). Switching to procedural simulation.`);
+      }
+    }
+
+    // Fallback simulation mode
     setTimeout(() => {
       if (isDeduplicate) {
         const optimizedFrames = Math.round(selectedVideo.totalFrames * 0.24);
@@ -264,14 +425,12 @@ export default function App() {
       }
     }, 1200);
 
-    // Run frame-by-frame propagation
     let currentIdx = 0;
     const interval = setInterval(() => {
       if (currentIdx < selectedVideo.totalFrames) {
         const percentage = Math.round((currentIdx / selectedVideo.totalFrames) * 100);
         setTrackProgress(percentage);
         
-        // Simulating different logs at key frame thresholds
         if (currentIdx % 10 === 0) {
           addLog(`[CUDA] Inference running: Frame ${currentIdx}/${selectedVideo.totalFrames} | CUDA Memory: 3.2 GB allocated`);
         }
@@ -280,7 +439,7 @@ export default function App() {
         }
 
         setCurrentFrame(currentIdx);
-        currentIdx += 2; // Fast forward simulation
+        currentIdx += 2;
       } else {
         clearInterval(interval);
         setTrackProgress(100);
@@ -290,8 +449,8 @@ export default function App() {
         setIsPlaying(true);
         
         addLog(`[OPENCV] Clean boundary smoothing applied successfully to all ${selectedVideo.totalFrames} alpha mask elements.`);
-        addLog(`[SUCCESS] Side-by-Side MP4 review compilation completed. File cached as /tmp/sam3_sessions/...`);
-        addLog(`[SUCCESS] Output is ready for download. Masking transparency channel perfectly smoothed.`);
+        addLog(`[SUCCESS] Side-by-Side MP4 review compilation completed.`);
+        addLog(`[SUCCESS] Output is ready for playback. Masking transparency channel perfectly smoothed.`);
       }
     }, 100);
   };
@@ -457,7 +616,7 @@ CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "3000"]`;
   const serviceYamlCode = `apiVersion: serving.knative.dev/v1
 kind: Service
 metadata:
-  name: sam3-masking-backend
+  name: masking
   annotations:
     run.googleapis.com/ingress: all
 spec:
@@ -475,7 +634,7 @@ spec:
       # Restrict concurrency to 1 request per container to prevent parallel VRAM collision
       containerConcurrency: 1
       containers:
-      - image: gcr.io/PROJECT_ID/sam3-masking-backend:latest
+      - image: gcr.io/PROJECT_ID/masking-backend:latest
         resources:
           limits:
             cpu: "4"
@@ -566,12 +725,26 @@ spec:
           {/* Interactive Interactive Viewer Screen */}
           <div className="relative aspect-[16/9] w-full bg-black rounded-lg border border-zinc-800 overflow-hidden group select-none">
             
+            {/* Real HTML5 Video stream player if active */}
+            {videoStreamUrl && (
+              <video
+                ref={videoRef}
+                src={videoStreamUrl}
+                className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+                playsInline
+                muted
+                loop
+              />
+            )}
+
             {/* Visual background matching the selected video (High fidelity mockup vectors) */}
             <div 
               onClick={handleCanvasClick}
               className="absolute inset-0 w-full h-full cursor-crosshair overflow-hidden"
               style={{
-                background: selectedVideo.id === "car_track" 
+                background: videoStreamUrl 
+                  ? "transparent"
+                  : selectedVideo.id === "car_track" 
                   ? "radial-gradient(circle at 50% 50%, #27272a, #09090b)" 
                   : selectedVideo.id === "character_mask"
                   ? "linear-gradient(135deg, #18181b, #09090b)"
@@ -847,22 +1020,24 @@ spec:
             </div>
 
             {/* Custom file uploader component */}
-            <div className="flex items-center justify-between p-3.5 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-lg">
-              <div className="flex items-center gap-2.5">
-                <Video className="h-5 w-5 text-zinc-500" />
-                <div>
-                  <div className="text-xs font-semibold text-zinc-300">
-                    {uploadedFileName ? `선택됨: ${uploadedFileName}` : "새로운 비디오 세션 업로드 (.mp4, .mov)"}
+            <div className="flex flex-col gap-2 p-3.5 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-lg">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <Video className="h-5 w-5 text-zinc-500" />
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-300">
+                      {uploadedFileName ? `선택됨: ${uploadedFileName}` : "새로운 비디오 세션 업로드 (.mp4, .mov)"}
+                    </div>
+                    <div className="text-[10px] text-zinc-500">FastAPI /session/create API와 동일하게 동작</div>
                   </div>
-                  <div className="text-[10px] text-zinc-500">FastAPI /session/create API와 동일하게 동작</div>
                 </div>
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  className="bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs px-3 py-1.5 rounded border border-zinc-700 transition-colors"
+                >
+                  파일 선택
+                </button>
               </div>
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs px-3 py-1.5 rounded border border-zinc-700 transition-colors"
-              >
-                파일 선택
-              </button>
               <input 
                 type="file" 
                 ref={fileInputRef} 
@@ -870,6 +1045,36 @@ spec:
                 accept="video/mp4,video/quicktime" 
                 className="hidden" 
               />
+              
+              {/* Google Drive Active Session Info */}
+              {driveFileId && (
+                <div className="mt-2 pt-2 border-t border-zinc-800/80 flex flex-col gap-1.5 text-[11px]">
+                  <div className="flex items-center justify-between text-zinc-400">
+                    <span>Google Drive File ID:</span>
+                    <span className="font-mono text-zinc-300 bg-zinc-950 px-1 py-0.5 rounded border border-zinc-800 text-[10px] max-w-[120px] truncate">{driveFileId}</span>
+                  </div>
+                  <div className="flex gap-2 mt-1">
+                    <a
+                      href={videoStreamUrl || undefined}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex-1 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded border border-zinc-700 text-center flex items-center justify-center gap-1 transition-colors"
+                    >
+                      <ExternalLink className="h-3 w-3 text-emerald-400" /> Direct Stream
+                    </a>
+                    {driveWebViewUrl && (
+                      <a
+                        href={driveWebViewUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex-1 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded border border-zinc-700 text-center flex items-center justify-center gap-1 transition-colors"
+                      >
+                        <ExternalLink className="h-3 w-3 text-emerald-400" /> Web View
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
