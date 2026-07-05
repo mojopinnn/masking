@@ -85,7 +85,7 @@ class GoogleDriveService:
                 "file_id": simulated_id,
                 "web_view_link": f"https://drive.google.com/file/d/{simulated_id}/view",
                 "web_content_link": f"https://drive.google.com/uc?export=download&id={simulated_id}",
-                "stream_link": f"https://docs.google.com/uc?export=download&id={simulated_id}"
+                "stream_link": f"https://drive.google.com/uc?export=download&id={simulated_id}"
             }
             
         try:
@@ -107,16 +107,19 @@ class GoogleDriveService:
             
             # Change permission to anyone reader so it can be streamed/downloaded
             try:
+                # Setting anyone reader represents "anyone with link" permissions in Drive API v3
+                logger.info(f"Attempting to set permissions for File ID {file_id} to 'anyoneWithLink' & 'reader'...")
                 self.service.permissions().create(
                     fileId=file_id,
                     body={"role": "reader", "type": "anyone"},
                     fields="id"
                 ).execute()
-                logger.info(f"Added reader permission for anyone to File ID: {file_id}")
+                logger.info(f"Successfully added 'anyoneWithLink' and 'reader' permission to File ID: {file_id}")
             except Exception as pe:
-                logger.warning(f"Could not update permission for file {file_id}: {pe}")
+                logger.error(f"Google Drive Permissions API Failure on file {file_id}: {pe}", exc_info=True)
                 
-            stream_link = f"https://docs.google.com/uc?export=download&id={file_id}"
+            stream_link = f"https://drive.google.com/uc?export=download&id={file_id}"
+            logger.info(f"Generated stream URL for Google Drive: {stream_link}")
             
             return {
                 "file_id": file_id,
@@ -125,14 +128,14 @@ class GoogleDriveService:
                 "stream_link": stream_link
             }
         except Exception as e:
-            logger.error(f"Error uploading file to Google Drive: {e}")
+            logger.error(f"Error uploading file to Google Drive: {e}", exc_info=True)
             # Fallback to simulated response so the service never crashes
             simulated_id = f"simulated_drive_id_{uuid.uuid4().hex[:12]}"
             return {
                 "file_id": simulated_id,
                 "web_view_link": f"https://drive.google.com/file/d/{simulated_id}/view",
                 "web_content_link": f"https://drive.google.com/uc?export=download&id={simulated_id}",
-                "stream_link": f"https://docs.google.com/uc?export=download&id={simulated_id}"
+                "stream_link": f"https://drive.google.com/uc?export=download&id={simulated_id}"
             }
 
 class GoogleCloudStorageService:

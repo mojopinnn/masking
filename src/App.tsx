@@ -242,16 +242,22 @@ export default function App() {
       const formData = new FormData();
       formData.append("video", file);
 
+      console.log("[DEBUG/UPLOAD] Sending post request to /api/sam3/session/create with file:", file.name);
       const response = await fetch(getAbsoluteApiUrl("/api/sam3/session/create"), {
         method: "POST",
         body: formData,
       });
 
+      console.log("[DEBUG/UPLOAD] Received response status:", response.status, response.statusText);
       if (!response.ok) {
-        throw new Error(`Server returned HTTP ${response.status}`);
+        const errorText = await response.text();
+        console.error("[DEBUG/UPLOAD] Upload response error text:", errorText);
+        addLog(`[ERROR] Google API Auth or Backend failure (HTTP ${response.status}): ${errorText}`);
+        throw new Error(`Server returned HTTP ${response.status}: ${errorText}`);
       }
 
       const data = await response.json();
+      console.log("[DEBUG/UPLOAD] Upload response parsed JSON:", data);
       addLog(`[FastAPI] API Response success! Created Session ID: ${data.session_id}`);
       addLog(`[FastAPI] Video details - Frames: ${data.total_frames}, Resolution: ${data.width}x${data.height}, FPS: ${data.fps}`);
       
@@ -291,7 +297,8 @@ export default function App() {
       setShowMaskResult(false);
 
     } catch (err: any) {
-      addLog(`[FastAPI/DRIVE] Live backend connection not detected (${err.message}). Falling back to high-fidelity simulation.`);
+      console.error("[DEBUG/UPLOAD] Exception caught in file upload:", err);
+      addLog(`[FastAPI/DRIVE] Live backend connection not detected or Drive error (${err.message}). Falling back to high-fidelity simulation.`);
       addLog(`[SIMULATION] Decoded mock metadata for: ${file.name} (30 FPS, 45 frames)`);
       
       setVideoStreamUrl(null);
@@ -338,6 +345,7 @@ export default function App() {
     if (realSessionId) {
       try {
         addLog(`[FastAPI] Synchronizing prompt click coordinates with backend session...`);
+        console.log("[DEBUG/TRACK] Sending prompt coordinates:", currentFramePoints);
         const addPointRes = await fetch(getAbsoluteApiUrl("/api/sam3/session/add_point"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -348,11 +356,16 @@ export default function App() {
           })
         });
         
+        console.log("[DEBUG/TRACK] Synchronize points response status:", addPointRes.status);
         if (!addPointRes.ok) {
-          throw new Error("Failed to upload prompt points to the active session");
+          const errText = await addPointRes.text();
+          console.error("[DEBUG/TRACK] Points synchronization failed:", addPointRes.status, errText);
+          addLog(`[ERROR] Points synchronization failed: HTTP ${addPointRes.status} - ${errText}`);
+          throw new Error(`Failed to upload prompt points to the active session: ${errText}`);
         }
         
         addLog(`[FastAPI] Points synchronized successfully. Initiating neural tracking propagation...`);
+        console.log("[DEBUG/TRACK] Sending tracking request to /api/sam3/session/track...");
         
         const trackRes = await fetch(getAbsoluteApiUrl("/api/sam3/session/track"), {
           method: "POST",
@@ -368,11 +381,16 @@ export default function App() {
           })
         });
 
+        console.log("[DEBUG/TRACK] Tracking execution response status:", trackRes.status);
         if (!trackRes.ok) {
-          throw new Error(`Server returned tracking error HTTP ${trackRes.status}`);
+          const errText = await trackRes.text();
+          console.error("[DEBUG/TRACK] Tracking execution failed:", trackRes.status, errText);
+          addLog(`[ERROR] Tracking execution failed: HTTP ${trackRes.status} - ${errText}`);
+          throw new Error(`Server returned tracking error HTTP ${trackRes.status}: ${errText}`);
         }
 
         const data = await trackRes.json();
+        console.log("[DEBUG/TRACK] Tracking execution parsed response:", data);
         addLog(`[FastAPI] Tracking completed successfully!`);
         
         const streamLink = data.gcs_url || data.drive_stream_link;
@@ -400,6 +418,7 @@ export default function App() {
         setIsPlaying(true);
         return;
       } catch (err: any) {
+        console.error("[DEBUG/TRACK] Exception caught in live track:", err);
         addLog(`[FastAPI/DRIVE] Live tracking execution failed (${err.message}). Switching to procedural simulation.`);
       }
     }
@@ -734,6 +753,7 @@ spec:
                 playsInline
                 muted
                 loop
+                crossOrigin="anonymous"
               />
             )}
 
